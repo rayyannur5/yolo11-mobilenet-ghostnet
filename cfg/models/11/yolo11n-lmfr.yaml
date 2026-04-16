@@ -1,0 +1,65 @@
+# YOLO11-LMFRNet-Base (Fixed for AssertionError & ZeroDivisionError)
+# Backbone: LMFRNet (depth 3,4,8,3) - Versi Penuh
+# Head: YOLO11n
+# Catatan: L9 dan L10 c2 di-set ke 512 agar c2_scaled menjadi 128.
+# (c1 dari L8_scaled = 112, c2 dari L9_scaled = 128)
+# (c1 dari L9_scaled = 128, c2 dari L10_scaled = 128) -> OK
+
+# Parameters
+nc: 80 # number of classes
+scales:
+  n: [0.50, 0.25, 1024] # depth=0.50 (diabaikan), width=0.25 (aktif)
+
+# LMFRNet-Base Backbone (depth 3,4,8,3)
+# Peta Channel (YAML / Unscaled):
+# L4 (P3 TAP): c_unscaled=200 -> c_scaled=48
+# L6 (P4 TAP): c_unscaled=392 -> c_scaled=96
+# L10 (P5 TAP): c_unscaled=512 -> c_scaled=128
+
+backbone:
+  # [from, number, module, args]
+  - [-1, 1, StemBlockYOLO, [3, 32]]            # 0. c_out=32
+  
+  # Stage 1: n=3
+  - [-1, 1, MMBlock, [3, 32, 1, 24]]            # 1. c_out_unscaled=104
+  - [-1, 1, LMFRTransition, [104]]              # 2. c_out_unscaled=104
+  
+  # Stage 2: n=4
+  - [-1, 1, MMBlock, [4, 104, 1, 24]]           # 3. c_out_unscaled=200
+  - [-1, 1, LMFRTransition, [200]]              # 4. P3 TAP (c_in=200, c_out=200)
+
+  # Stage 3: n=8
+  - [-1, 1, MMBlock, [8, 200, 1, 24]]           # 5. c_out_unscaled=392
+  - [-1, 1, LMFRTransition, [392]]              # 6. P4 TAP (c_in=392, c_out=392)
+
+  # Stage 4: n=3
+  - [-1, 1, MMBlock, [3, 392, 1, 24]]           # 7. c_out_unscaled=464
+  - [-1, 1, LMFRTransition, [464]]              # 8. c_out_unscaled=464
+  
+  # --- PERUBAHAN KRUSIAL UNTUK FIX ERROR ---
+  # c_in_scaled (dari L8) = 112. c_out_scaled = 128
+  - [-1, 1, SPPF, [512, 5]]                     # 9. c_in_unscaled=464, c_out_yaml=512
+  
+  # c_in_scaled (dari L9) = 128. c_out_scaled = 128
+  - [-1, 2, C2PSA, [512]]                       # 10. P5 TAP (c_in_yaml=512, c_out_yaml=512)
+
+# YOLO11n head (disesuaikan untuk channel LMFRNet-Base DAN scaling 0.25)
+# P3_tap_scaled=48, P4_tap_scaled=96, P5_tap_scaled=128
+head:
+  - [-1, 1, nn.Upsample, [None, 2, "nearest"]]    # 11 (dari P5, c=128)
+  - [[-1, 6], 1, Concat, [1]]                     # 12. cat P4 (indeks 6, c_scaled=96). c_in = 128+96=224
+  - [-1, 2, C3k2, [384, False]]                   # 13. c_out_yaml=384 -> c_scaled=96 (match P4)
+
+  - [-1, 1, nn.Upsample, [None, 2, "nearest"]]    # 14 (dari head-P4, c=96)
+  - [[-1, 4], 1, Concat, [1]]                     # 15. cat P3 (indeks 4, c_scaled=48). c_in = 96+48=144
+  - [-1, 2, C3k2, [192, False]]                   # 16. c_out_yaml=192 -> c_scaled=48 (P3 Detect)
+
+  - [-1, 1, Conv, [192, 3, 2]]                    # 17 (dari head-P3, c=48). c_out_yaml=192 -> c_scaled=48
+  - [[-1, 13], 1, Concat, [1]]                    # 18. cat head P4 (indeks 13, c=96). c_in = 48+96=144
+  - [-1, 2, C3k2, [384, False]]                   # 19. c_out_yaml=384 -> c_scaled=96 (P4 Detect)
+
+  - [-1, 1, Conv, [384, 3, 2]]                    # 20 (dari head-P4, c=96). c_out_yaml=384 -> c_scaled=96
+  - [[-1, 10], 1, Concat, [1]]                    # 21. cat head P5 (indeks 10, c=128). c_in = 96+128=224
+  - [-1, 2, C3k2, [512, True]]                    # 22. c_out_yaml=512 -> c_scaled=128 (P5 Detect)
+
+  - [[16, 19, 22], 1, Detect, [nc]]   # Detect(P3, P4, P5)
